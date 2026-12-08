@@ -1,4 +1,6 @@
 import java.util.Properties
+import java.util.Base64
+import java.io.File
 
 plugins {
     alias(libs.plugins.android.application)
@@ -12,11 +14,40 @@ val localProps = Properties().apply {
     rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use(::load)
 }
 
+// Personal APK signing: secrets are supplied by Codespaces, never committed.
+val puppyKey = System.getenv("PUPPY_POD_KEYSTORE_BASE64")
+val puppyPassword = System.getenv("PUPPY_POD_KEYSTORE_PASSWORD")
+val permanentSigning = !puppyKey.isNullOrBlank() && !puppyPassword.isNullOrBlank()
+if (System.getenv("CODESPACES") == "true" || puppyKey != null || puppyPassword != null) {
+    require(permanentSigning) {
+        "Set PUPPY_POD_KEYSTORE_BASE64 and PUPPY_POD_KEYSTORE_PASSWORD in Codespaces secrets before building."
+    }
+}
+val puppyKeyFile = if (permanentSigning) {
+    File(System.getProperty("user.home"), ".android/puppy-pod-signing.p12").apply {
+        parentFile.mkdirs()
+        writeBytes(Base64.getMimeDecoder().decode(puppyKey!!))
+        setReadable(false, false)
+        setWritable(false, false)
+        setReadable(true, true)
+        setWritable(true, true)
+    }
+} else null
+
 android {
     namespace = "com.openpod"
     compileSdk = 35
 
     signingConfigs {
+        if (permanentSigning) {
+            create("puppyPod") {
+                storeFile = puppyKeyFile
+                storeType = "PKCS12"
+                storePassword = puppyPassword
+                keyAlias = "puppy-pod"
+                keyPassword = puppyPassword
+            }
+        }
         val keystorePath = localProps["KEYSTORE_PATH"] as? String
         if (keystorePath != null) {
             create("release") {
@@ -37,6 +68,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (permanentSigning) {
+                signingConfig = signingConfigs.getByName("puppyPod")
+            }
+        }
         release {
             signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = true
